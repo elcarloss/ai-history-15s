@@ -1,0 +1,9 @@
+# Salidas de render: se regeneran con el comando del README.
+*.render.json
+contact-sheet.png
+
+# La voz se genera con edge-tts (vo_es.py).
+vo/*.wav
+
+# Sistema
+.DS_Store

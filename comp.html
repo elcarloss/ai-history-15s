@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<!-- ai-history-15s · onetake composition — concepto A «La caída de la escala» -->
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>ai-history-15s · la caída de la escala</title>
+<style>
+  html,body{margin:0;width:1920px;height:1080px;overflow:hidden;background:#f4efe2}
+  #cv{display:block}
+</style>
+</head>
+<body>
+<canvas id="cv" width="1920" height="1080"></canvas>
+<script src="look.js"></script>
+<script src="motion.js"></script>
+<script src="subs.js"></script>
+<script>
+// ══════════════════════════════════════════════════════════════════════════════════════════════
+// onetake · composición — todo lo que hay en pantalla es función pura de t.
+// Contrato: window.__seek(t) → Promise, window.__ready, window.__meta {dur,fps,w,h},
+//           window.__motion(t0,t1) → px, window.__events() → {T, events}.
+// El mundo es vertical: el punto cae por un eje de años; la cámara lo sigue con un lag de
+// resorte y se frena en cada hito para encuadrar el desgarro.
+// ══════════════════════════════════════════════════════════════════════════════════════════════
+const FPS=30, DUR=15, W=1920, H=1080;
+window.__meta={dur:DUR,fps:FPS,w:W,h:H};
+
+const {clamp,lerp,seg,sstep,ssstep,spring:spr,ring}=OM;
+const C=LOOK.color;
+
+// ── timeline ───────────────────────────────────────────────────────────────────────────────────────
+const FALL_T0=1.40;          // the dot lets go
+const ACC=130;               // px/s² of the fall
+const Y0=210;                // the dot's height at the start of the sheet
+const BOTTOM_T=8.60;         // the floor of the shaft: the crash
+const YB=Y0+ACC*(BOTTOM_T-FALL_T0)**2;
+
+const MILES=[
+  {t:3.05, year:'2012', model:'AlexNet',  count:'60 M',            est:false},
+  {t:4.30, year:'2018', model:'BERT',     count:'340 M',           est:false},
+  {t:5.70, year:'2020', model:'GPT-3',    count:'175 000 M',       est:false},
+  {t:6.90, year:'2023', model:'GPT-4',    count:'≈1 800 000 M',    est:true},
+  {t:BOTTOM_T, year:'2026', model:'frontera', count:'≈3 000 000 M', est:true, bottom:true},
+];
+const HITS=[[3.05,9,9],[4.30,9,9],[5.70,10,9],[6.90,10,9],[BOTTOM_T,17,7]];
+
+// the poster at the end
+const POSTER=[
+  {y:180, role:'mono',  px:34, text:'60 M (2012)  →  ≈3 000 000 M (2026 · estimado)', color:'mute'},
+  {y:380, role:'display',px:210, text:'50 000×', color:'ink'},
+  {y:500, role:'display',px:78,  text:'EN 14 AÑOS', color:'accent2'},
+];
+const BAND={top:120, bot:560};   // the knockout strip, in world px above YB
+
+// ── the falling dots ──────────────────────────────────────────────────────────────────────────────
+// the lead dot accelerates from rest; at each milestone it splits: the twins inherit its velocity and
+// fall with a slightly different acc, so the stream trails instead of vanishing off frame.
+const leadY=t=>Math.min(Y0+ACC*Math.max(0,t-FALL_T0)**2, YB);
+const DOTS=[];
+{ const lead={x0:960,yb:Y0,tb:FALL_T0,vb:0,acc:ACC*2,drift:0,lead:1,tone:0};   // acc*2: y = y0 + ACC·t², la misma curva que sigue la cámara
+  DOTS.push(lead);
+  let cur=[lead];
+  MILES.slice(0,4).forEach((m,i)=>{
+    const next=[];
+    for(const d of cur){
+      const dt=m.t-d.tb;
+      const y=d.yb+d.vb*dt+0.5*d.acc*dt*dt, x=d.x0+d.drift*dt*dt, v=d.vb+d.acc*dt;
+      const s=(i%2===0)?1:-1;
+      next.push({x0:x+s*(9+5*i), yb:y, tb:m.t, vb:v, acc:d.acc*(1-0.05*s), drift:d.drift+s*(1.2+0.6*i), lead:0, tone:(cur.length+i)%3});
+    }
+    cur=cur.concat(next);
+  });
+  DOTS.push(...cur.slice(1));
+}
+function dotAt(d,t){
+  const dt=Math.max(0,t-d.tb);
+  const y=d.yb+d.vb*dt+0.5*d.acc*dt*dt;
+  if(y>=YB){                                   // aterrizó: se queda donde cayó
+    const disc=d.vb*d.vb+2*d.acc*(YB-d.yb);
+    const tl=d.tb+(-d.vb+Math.sqrt(Math.max(0,disc)))/d.acc, k=tl-d.tb;
+    return [d.x0+d.drift*k*k, YB];
+  }
+  return [d.x0+d.drift*dt*dt, y];
+}
+
+// ── el eje de años: el suelo por el que cae el punto ───────────────────────────────────────────────
+const YEARS=[]; { const anchors=[[2012,3.05],[2018,4.30],[2020,5.70],[2023,6.90],[2026,8.60]];
+  for(let i=0;i<anchors.length-1;i++){
+    const [y0,t0]=anchors[i], [y1,t1]=anchors[i+1];
+    for(let y=y0+1;y<y1;y++) YEARS.push({t:t0+(t1-t0)*(y-y0)/(y1-y0), y, big:false});
+  }
+  for(const [y,t] of anchors) YEARS.push({t, y, big:true});
+  YEARS.sort((a,b)=>a.t-b.t);
+}
+
+// ── the field that fills the frame: a printed screen of dots growing from the crash ────────────────
+const GRID={x0:-60,x1:1980,y0:-420,y1:1020,sp:21,r:6.2,delay:0.78,bands:18};
+const CELLS=[]; { const nx=Math.round((GRID.x1-GRID.x0)/GRID.sp), ny=Math.round((GRID.y1-GRID.y0)/GRID.sp);
+  const rmax=Math.hypot(1500,1100);
+  for(let j=0;j<ny;j++) for(let i=0;i<nx;i++){
+    const x=GRID.x0+i*GRID.sp+(GRID.sp*0.5), y=YB+GRID.y0+j*GRID.sp+(GRID.sp*0.5);
+    const d=Math.hypot(x-960,y-YB)/rmax;
+    CELLS.push({x,y,d,b:Math.min(GRID.bands-1,Math.floor(d*GRID.bands)),ph:((i*7+j*13)%11)/11});
+  }
+}
+const BANDS=[]; for(let b=0;b<GRID.bands;b++) BANDS.push([]);
+for(const c of CELLS) BANDS[c.b].push(c);
+
+// ── camera ────────────────────────────────────────────────────────────────────────────────────────
+function bump(t){ let b=0; for(const m of MILES){ const d=(t-m.t)/0.62; b+=Math.exp(-d*d); } return Math.min(1,b); }
+function zoomTarget(t){
+  if(t<=6.90) return 1;                                     // plano cerrado: el punto y su estela
+  if(t<=8.30) return lerp(1,0.70,OM.ease.cubicInOut(seg(t,6.90,8.30)));   // abre: se ve el fondo del eje
+  if(t<=8.60) return 0.70;
+  if(t<=9.05) return lerp(0.70,1,OM.ease.expoOut(seg(t,8.60,9.05)));     // se lanza sobre el choque
+  return 1;
+}
+function camTarget(t){
+  const off=300-240*bump(t);
+  const v=t<BOTTOM_T?2*ACC*Math.max(0,t-FALL_T0):0;   // la velocidad del punto (0 cuando ya se posó): el operador mira 0,1 s por delante
+  return {x:960, y:leadY(t)+off+0.10*v, zoom:zoomTarget(t)};
+}
+const CAM_HZ=240, CAM_N=Math.ceil((DUR+0.6)*CAM_HZ);
+const camPX=new Float64Array(CAM_N), camPY=new Float64Array(CAM_N), camLZ=new Float64Array(CAM_N);
+(function buildCam(){
+  let x=960, y=Y0+300, lz=0, vx=0, vy=0, vlz=0;
+  const K=81, D=14.4, KL=324, DL=34.2;   // position ζ .8 ω 9 · zoom (log) ζ .95 ω 18
+  for(let i=0;i<CAM_N;i++){
+    const tg=camTarget(i/CAM_HZ);
+    vx+=((tg.x-x)*K-vx*D)/CAM_HZ; x+=vx/CAM_HZ;
+    vy+=((tg.y-y)*K-vy*D)/CAM_HZ; y+=vy/CAM_HZ;
+    const lt=Math.log(tg.zoom);
+    vlz+=((lt-lz)*KL-vlz*DL)/CAM_HZ; lz+=vlz/CAM_HZ;
+    camPX[i]=x; camPY[i]=y; camLZ[i]=lz;
+  }
+})();
+function camAt(t){
+  const f=clamp(t,0,(CAM_N-1)/CAM_HZ)*CAM_HZ, i=Math.floor(f), j=Math.min(CAM_N-1,i+1), u=f-i;
+  let x=lerp(camPX[i],camPX[j],u), y=lerp(camPY[i],camPY[j],u), z=Math.exp(lerp(camLZ[i],camLZ[j],u));
+  const env=sstep(0.15,0.75,t)*(1-sstep(9.60,10.40,t));       // the hand is off in the holds
+  const e=env*4.4;
+  x+=e*(Math.sin(1.7*t)+0.6*Math.sin(2.9*t+1))/z;
+  y+=e*(Math.sin(1.3*t+2)+0.5*Math.sin(3.3*t))/z;
+  let rot=0;
+  for(const [th,amp,decay] of HITS){ const s=OM.shake(t,th,{amp,decay,seed:Math.round(th*100)}); x+=s.x/z; y+=s.y/z; rot+=s.rot; }
+  return {x,y,zoom:z,rot};
+}
+
+// ── canvas ────────────────────────────────────────────────────────────────────────────────────────
+const cv=document.getElementById('cv'), ctx=cv.getContext('2d');
+const SUBS=window.__SUBS||[];   // [[t0,t1,text]] — written by vo_es.py into subs.js
+let MILE_GEOM=[];   // per milestone: the glyphs of the year, measured
+
+function setFont(role,px){ ctx.font=LOOK.font(role,px); ctx.letterSpacing=LOOK.track(role,px); }
+function text(str,role,px,color,align,x,y,track){
+  setFont(role,px);
+  if(track!==false) ctx.letterSpacing=LOOK.track(role,px); else ctx.letterSpacing='0px';
+  ctx.fillStyle=color; ctx.textAlign=align||'center'; ctx.textBaseline='alphabetic';
+  ctx.fillText(str,x||0,y||0);
+}
+
+function measure(){
+  MILE_GEOM=[];
+  for(const m of MILES){
+    setFont('display',260);
+    const gs=[]; let x=0;
+    for(const ch of m.year){ const w=ctx.measureText(ch).width; gs.push({ch,x0:x,w}); x+=w; }
+    const total=x, start=960-total/2;
+    for(const g of gs) g.x0+=start;
+    MILE_GEOM.push({gs,total});
+  }
+  ctx.letterSpacing='0px';
+}
+
+// ── drawing ──────────────────────────────────────────────────────────────────────────────────────
+function drawSheet(t){
+  // the printed margins of the sheet: they slide past as the camera falls
+  ctx.strokeStyle=C.line; ctx.lineWidth=2;
+  ctx.beginPath(); ctx.moveTo(200,0); ctx.lineTo(200,YB+4000); ctx.moveTo(1720,0); ctx.lineTo(1720,YB+4000); ctx.stroke();
+  // the masthead
+  if(t<3.2){
+    const rise=OM.wordRise(t,0.30,{zeta:0.55,omega:20,dist:34,s0:0.96,ds:0.04});
+    ctx.save(); ctx.globalAlpha=rise.op;
+    text('LA ESCALA','display',150,C.ink,'center',960,120); ctx.restore();
+    ctx.strokeStyle=C.line; ctx.lineWidth=2;
+    ctx.beginPath(); ctx.moveTo(200,155); ctx.lineTo(1720,155); ctx.stroke();
+    const s2=OM.wordRise(t,0.62,{zeta:0.55,omega:22,dist:22,s0:0.97,ds:0.03});
+    ctx.save(); ctx.globalAlpha=s2.op; ctx.translate(0,s2.y);
+    text('2012 → 2026','text',34,C.mute,'center',960,200); ctx.restore();
+  }
+  // el eje de años, a la izquierda: el suelo por el que cae el punto
+  for(const mk of YEARS){
+    const y=leadY(mk.t);
+    ctx.strokeStyle=mk.big?C.mute:C.line; ctx.lineWidth=mk.big?2:1.5;
+    ctx.beginPath(); ctx.moveTo(200,y); ctx.lineTo(mk.big?310:270,y); ctx.stroke();
+    if(!mk.big){
+      setFont('mono',48); ctx.letterSpacing='0px';
+      ctx.fillStyle=C.mute; ctx.textAlign='left'; ctx.textBaseline='alphabetic';
+      ctx.fillText(String(mk.y),288,y+17);
+    }
+  }
+  // el eje de años, a la izquierda: el suelo por el que cae el punto
+  for(const mk of YEARS){
+    const y=leadY(mk.t);
+    ctx.strokeStyle=mk.big?C.mute:C.line; ctx.lineWidth=mk.big?2:1.5;
+    ctx.beginPath(); ctx.moveTo(200,y); ctx.lineTo(mk.big?310:270,y); ctx.stroke();
+    if(!mk.big){
+      setFont('mono',48); ctx.letterSpacing='0px';
+      ctx.fillStyle=C.mute; ctx.textAlign='left'; ctx.textBaseline='alphabetic';
+      ctx.fillText(String(mk.y),288,y+17);
+    }
+  }
+  // the floor of the shaft
+  ctx.strokeStyle=C.line; ctx.lineWidth=3;
+  ctx.beginPath(); ctx.moveTo(200,YB); ctx.lineTo(1720,YB); ctx.stroke();
+}
+
+function drawMiles(t){
+  for(let i=0;i<MILES.length;i++){
+    const m=MILES[i], g=MILE_GEOM[i], ym=Y0+ACC*(m.t-FALL_T0)**2;
+    const spread=m.bottom?210:150;
+    // the year — torn open by the dot
+    ctx.textAlign='left'; ctx.textBaseline='alphabetic';
+    setFont('display',260);
+    for(const gl of g.gs){
+      const sp=OM.impactSplit(t,m.t,gl.x0+gl.w/2,960,{width:640,spread,bounce:m.bottom?44:26,rot:0.15,falloff:2.2,
+        open:[-0.02,m.bottom?0.30:0.34],close:m.bottom?[1e9,1e9]:[0.42,0.98],decay:6.2,omega:19});
+      ctx.save(); ctx.translate(gl.x0+sp.dx, ym+95+sp.dy); ctx.rotate(sp.rot);
+      ctx.fillStyle=C.ink; ctx.fillText(gl.ch,0,0); ctx.restore();
+    }
+    // the count, revealed under the tear
+    if(!m.bottom){
+      const mr=OM.maskRise(t,m.t,0,{zeta:0.5,omega:19,dist:1});
+      if(mr.visible){
+        ctx.save(); ctx.globalAlpha=Math.min(1,mr.k*1.6);
+        ctx.translate(0,(1-mr.k)*64);
+        text(m.count,'display',58,C.accent2,'center',960,ym+212);
+        text(m.model,'mono',30,C.mute,'center',960,ym+262,false);
+        ctx.restore();
+      }
+    }
+  }
+}
+
+function drawDots(t){
+  for(const d of DOTS){
+    if(t<d.tb) continue;              // los gemelos aún no han nacido
+    const [x,y]=dotAt(d,t);
+    const r=d.lead?26:15;
+    ctx.beginPath(); ctx.arc(x,y,r,0,Math.PI*2);
+    ctx.fillStyle = d.lead?C.accent2 : (d.tone===1?C.accent:(d.tone===2?C.accent2:C.ink));
+    ctx.fill();
+  }
+}
+
+function drawField(t){
+  // la caja se llena: una retícula impresa que nace del impacto y se abre hacia fuera
+  const bTop=YB+BAND.top, bBot=YB+BAND.bot;
+  for(let b=0;b<GRID.bands;b++){
+    const list=BANDS[b]; if(!list.length) continue;
+    const t0=BOTTOM_T+0.05+GRID.delay*(b/GRID.bands);
+    ctx.beginPath(); let any=false;
+    for(const c of list){
+      const ta=t0+c.ph*0.16;
+      if(t<ta) continue;
+      if(c.y>bTop && c.y<bBot) continue;                 // la banda limpia del cartel
+      const k=clamp(spr(t-ta,0.5,26),0,1.25);
+      if(k<=0.02) continue;
+      any=true;
+      const r=GRID.r*k;
+      ctx.moveTo(c.x+r,c.y); ctx.arc(c.x,c.y,r,0,Math.PI*2);
+    }
+    if(!any) continue;
+    ctx.fillStyle=b<2?C.accent:C.ink; ctx.fill();
+  }
+}
+
+function drawPoster(t){
+  // the knockout band: no dots inside it
+  // (the field skips the band in world coords YB+BAND.top … YB+BAND.bot)
+  const p0=OM.wordRise(t,10.15,{zeta:0.55,omega:19,dist:26,s0:0.96,ds:0.04});
+  ctx.save(); ctx.globalAlpha=p0.op; ctx.translate(0,(1-p0.k)*26);
+  text(POSTER[0].text,'mono',30,C.mute,'center',960,170,false);
+  ctx.restore();
+  const p1=OM.wordRise(t,12.18,{zeta:0.5,omega:18,dist:54,s0:0.9,ds:0.1});
+  ctx.save(); ctx.globalAlpha=p1.op; ctx.translate(0,(1-p1.k)*54);
+  text(POSTER[1].text,'display',210,C.ink,'center',960,320);
+  ctx.restore();
+  const p2=OM.wordRise(t,12.34,{zeta:0.55,omega:20,dist:34,s0:0.94,ds:0.06});
+  ctx.save(); ctx.globalAlpha=p2.op; ctx.translate(0,(1-p2.k)*34);
+  text(POSTER[2].text,'display',78,C.accent2,'center',960,462);
+  ctx.restore();
+}
+
+function drawSubs(t){
+  for(const [t0,t1,str] of SUBS){
+    if(t<t0-0.05||t>t1+0.05) continue;
+    setFont('text',32); ctx.letterSpacing=LOOK.track('text',32);
+    const w=ctx.measureText(str).width;
+    ctx.fillStyle=C.card; ctx.globalAlpha=0.92;
+    const px=26, py=16, x=960-w/2-px, y=880-py;
+    ctx.beginPath(); ctx.roundRect(x,y,w+2*px,40+2*py,10); ctx.fill();
+    ctx.globalAlpha=1; ctx.fillStyle=C.ink; ctx.textAlign='center'; ctx.textBaseline='alphabetic';
+    ctx.fillText(str,960,920);
+  }
+  ctx.letterSpacing='0px';
+}
+
+function seek(t){
+  ctx.setTransform(1,0,0,1,0,0);
+  ctx.fillStyle=C.ground; ctx.fillRect(0,0,W,H);
+  const cam=camAt(t);
+  const M=OM.view(cam,{W,H});
+  ctx.setTransform(M[0],M[1],M[2],M[3],M[4],M[5]);
+  drawSheet(t);
+  drawField(t);      // la retícula impresa va detrás del type
+  drawMiles(t);
+  drawDots(t);
+  // the poster lives in the world, in the knockout band
+  ctx.save(); ctx.translate(0,YB);
+  drawPoster(t);
+  ctx.restore();
+  ctx.setTransform(1,0,0,1,0,0);
+  drawSubs(t);
+  return Promise.resolve(true);
+}
+
+window.__seek=async t=>{ await seek(t); return true; };
+window.__ready=LOOK.ready.then(()=>document.fonts.ready).then(()=>{ measure(); return seek(0); });
+
+// the shutter's sizing: the camera's travel dominates everything on screen
+window.__motion=(t0,t1)=>{
+  let m=0; const n=8;
+  for(let i=0;i<n;i++){
+    const a=camAt(t0+(t1-t0)*i/n), b=camAt(t0+(t1-t0)*(i+1)/n);
+    m=Math.max(m,Math.hypot((b.x-a.x)*a.zoom,(b.y-a.y)*a.zoom));
+    m=Math.max(m,Math.abs(b.zoom-a.zoom)*1100);              // el zoom también mueve la pantalla
+  }
+  return m;
+};
+// the events the score is written from
+window.__events=()=>({T:DUR,events:[
+  {t:3.05,kind:'glass',pan:0,v:1},{t:4.30,kind:'glass',pan:0,v:1},{t:5.70,kind:'glass',pan:0,v:1},
+  {t:6.90,kind:'glass',pan:0,v:1},{t:8.60,kind:'sub',pan:0,v:1},{t:10.15,kind:'sub',pan:0,v:1},
+]});
+</script>
+</body>
+</html>

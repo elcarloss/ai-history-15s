@@ -1,0 +1,5 @@
+En 2012, una red neuronal tenía sesenta millones de parámetros.
+En 2020, ciento setenta mil millones.
+Hoy, billones.
+La historia de la IA no es una lista de años:
+es una caída que multiplica.
